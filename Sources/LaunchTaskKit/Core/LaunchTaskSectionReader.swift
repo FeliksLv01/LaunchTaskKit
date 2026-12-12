@@ -5,12 +5,18 @@ private typealias LaunchTaskTypeGetter = @convention(c) () -> UnsafeRawPointer
 
 @MainActor
 enum LaunchTaskSectionReader {
+    static func shouldScanImage(flags: UInt32) -> Bool {
+        // Macro registrations live in app, framework and test images outside the dyld shared cache.
+        (flags & UInt32(MH_DYLIB_IN_CACHE)) == 0
+    }
+
     static func taskDescriptors() -> [LaunchTaskDescriptor] {
         var seenTypes: Set<ObjectIdentifier> = []
         var descriptors: [LaunchTaskDescriptor] = []
 
         for imageIndex in 0..<_dyld_image_count() {
-            guard let rawHeader = _dyld_get_image_header(imageIndex) else {
+            guard let rawHeader = _dyld_get_image_header(imageIndex),
+                  shouldScanImage(flags: rawHeader.pointee.flags) else {
                 continue
             }
 
@@ -21,10 +27,8 @@ enum LaunchTaskSectionReader {
                     continue
                 }
 
-                if let synchronousType = type as? LaunchTask.Type {
-                    descriptors.append(LaunchTaskDescriptor(synchronousType))
-                } else if let asynchronousType = type as? AsyncLaunchTask.Type {
-                    descriptors.append(LaunchTaskDescriptor(asynchronousType))
+                if let registration = type as? any _LaunchTaskRegistration.Type {
+                    descriptors.append(registration.descriptor)
                 }
             }
         }

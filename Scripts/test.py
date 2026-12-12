@@ -25,7 +25,7 @@ def macros():
         shutil.copytree(ROOT / "Sources" / module, host / "Macros")
         shutil.copytree(ROOT / "Tests" / tests, host / "Tests")
         syntax = next(pin for pin in json.loads((ROOT / "Package.resolved").read_text())["pins"] if pin["identity"] == "swift-syntax")
-        products = ["SwiftSyntax", "SwiftSyntaxMacros", "SwiftCompilerPlugin", "SwiftSyntaxBuilder", "SwiftParser"]
+        products = ["SwiftDiagnostics", "SwiftSyntax", "SwiftSyntaxMacros", "SwiftCompilerPlugin", "SwiftSyntaxBuilder", "SwiftParser"]
         dependencies = ", ".join('.product(name: ' + json.dumps(name) + ', package: "swift-syntax")' for name in products)
         (host / "Package.swift").write_text('// swift-tools-version: 6.1\nimport PackageDescription\nimport CompilerPluginSupport\nlet package = Package(name: "MacroTests", dependencies: [.package(url: ' + json.dumps(syntax["location"]) + ', revision: ' + json.dumps(syntax["state"]["revision"]) + ')], targets: [.macro(name: ' + json.dumps(module) + ', dependencies: [' + dependencies + '], path: "Macros"), .testTarget(name: ' + json.dumps(tests) + ', dependencies: [' + json.dumps(module) + ', .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax")], path: "Tests")])\n')
         run(["swift", "test", "--package-path", str(host), "--scratch-path", str(LOGS / "MacroTests")], LOGS / "macro-tests.log", ROOT)

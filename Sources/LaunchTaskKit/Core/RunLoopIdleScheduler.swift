@@ -3,15 +3,10 @@ import Foundation
 
 @MainActor
 final class RunLoopIdleScheduler {
-    private var pendingTasks: [LaunchTaskDescriptor]
     private var observer: CFRunLoopObserver?
-    private let execute: @MainActor (LaunchTaskDescriptor) -> Void
+    private let execute: @MainActor () -> Void
 
-    init(
-        tasks: [LaunchTaskDescriptor],
-        execute: @escaping @MainActor (LaunchTaskDescriptor) -> Void
-    ) {
-        self.pendingTasks = tasks
+    init(execute: @escaping @MainActor () -> Void) {
         self.execute = execute
     }
 
@@ -22,34 +17,21 @@ final class RunLoopIdleScheduler {
     }
 
     func start() {
-        guard observer == nil, !pendingTasks.isEmpty else {
+        guard observer == nil else {
             return
         }
 
-        var context = CFRunLoopObserverContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-
-        observer = CFRunLoopObserverCreate(
+        observer = CFRunLoopObserverCreateWithHandler(
             kCFAllocatorDefault,
             CFRunLoopActivity.beforeWaiting.rawValue,
             true,
-            Int.max,
-            { _, _, info in
-                guard let info else {
-                    return
-                }
-                let scheduler = Unmanaged<RunLoopIdleScheduler>.fromOpaque(info).takeUnretainedValue()
-                MainActor.assumeIsolated {
-                    scheduler.executeNext()
-                }
-            },
-            &context
-        )
+            Int.max
+        ) { [weak self] _, _ in
+            // Installed exclusively on the main run loop.
+            MainActor.assumeIsolated {
+                self?.execute()
+            }
+        }
 
         if let observer {
             CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
@@ -62,17 +44,5 @@ final class RunLoopIdleScheduler {
         }
         CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
         self.observer = nil
-    }
-
-    private func executeNext() {
-        guard !pendingTasks.isEmpty else {
-            stop()
-            return
-        }
-
-        execute(pendingTasks.removeFirst())
-        if pendingTasks.isEmpty {
-            stop()
-        }
     }
 }

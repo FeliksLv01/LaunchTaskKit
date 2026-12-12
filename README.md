@@ -10,107 +10,133 @@ LaunchTaskKit is a lightweight Swift launch-task scheduler with macro-based auto
 
 ## Swift Package Manager
 
-Add the package dependency and link the `LaunchTaskKit` product to your target:
+SwiftPM is the only supported integration. For the instance API in this checkout, use a local package and link the `LaunchTaskKit` product.
 
 ```swift
-dependencies: [
-    .package(
-        url: "https://github.com/FeliksLv01/LaunchTaskKit.git",
-        from: "0.0.2"
-    )
-]
+.package(path: "../LaunchTaskKit")
 ```
 
-Macro consumers must enable `SymbolLinkageMarkers` in their Swift target (Xcode Other Swift Flags: `-enable-experimental-feature SymbolLinkageMarkers`; SwiftPM target `swiftSettings: [.enableExperimentalFeature("SymbolLinkageMarkers")]`). SwiftPM builds the macro from source without prebuilt downloads.
+Each target using the macro must enable `-enable-experimental-feature SymbolLinkageMarkers` in Other Swift Flags or add `swiftSettings: [.enableExperimentalFeature("SymbolLinkageMarkers")]`. SwiftPM builds the macro from source. Link and load each participating module before calling `start()`. Discovery reads `__DATA_CONST,__launch_task` outside the dyld shared cache.
 
+## Phase shortcuts
 
-## Synchronous tasks
+Each shortcut fixes the phase and shares registration, signature checks and Fix-its with `@LaunchTaskEntry(phase: ...)`. Omit parentheses for synchronous MainActor execution with the defaults. All five accept `id`, `execution`, `priority` and `dependencies`.
 
-Synchronous tasks execute on the main actor:
+| Shortcut | Phase |
+| --- | --- |
+| `@BootstrapTask` | `.bootstrap` |
+| `@LaunchTask` | `.launch` |
+| `@ActiveTask` | `.active` |
+| `@IdleTask` | `.idle` |
+| `@FirstFrameIdleTask` | `.firstFrameIdle` |
 
 ```swift
 import LaunchTaskKit
 
-@LaunchTaskEntry(phase: .main, priority: 100)
-final class NetworkConfigurationTask: LaunchTask {
-    override class func launch() throws {
-        NetworkManager.configure()
+@BootstrapTask
+struct LoggerTask {
+    func launch() { Logger.configure() }
+}
+
+@IdleTask(execution: .background, priority: .low)
+struct CacheTask {
+    nonisolated func launch() async throws {
+        try await CacheService.prepare()
     }
 }
 ```
 
-## Asynchronous tasks
+## Migrating from 0.0.x
 
-Asynchronous tasks are started without blocking the caller, while the launcher tracks their completion and errors:
+Replace `LaunchTask` and `AsyncLaunchTask` subclasses with a non-generic struct or final class. Change `override class func launch()` to an instance method. Provide a synchronous, nonthrowing zero-argument initializer. All three signatures support `throws`. The launcher creates the instance at execution time. A service owned by the app should retain long-lived observers.
 
 ```swift
-@LaunchTaskEntry(phase: .main)
-final class AccountRefreshTask: AsyncLaunchTask {
-    override class func launch() async throws {
-        try await AccountService.refresh()
+import LaunchTaskKit
+
+// AppContracts
+extension LaunchTaskID {
+    public static let network: Self = "network.configure"
+    public static let account: Self = "account.restore"
+}
+
+// NetworkKit
+@LaunchTaskEntry(id: .network, phase: .bootstrap)
+struct NetworkTask {
+    func launch() {
+        NetworkMonitor.shared.start()
+    }
+}
+
+// AccountKit
+@LaunchTaskEntry(id: .account, phase: .launch, execution: .background, priority: .high, dependencies: [.network])
+struct RestoreTask {
+    nonisolated func launch() async throws {
+        try await AccountService.restore()
+    }
+}
+
+// App
+@LaunchTaskEntry(phase: .launch, execution: .mainActorAsync, priority: 150, dependencies: [.account])
+final class ProfileTask {
+    func launch() async throws {
+        try await ProfileViewModel.shared.refresh()
     }
 }
 ```
+
+Import the shared contracts module in each consumer. The service names above stand for application code. Rename `.head`, `.main`, `.sub` and `.firstScreenIdle` to `.bootstrap`, `.launch`, `.active` and `.firstFrameIdle` respectively. Keep `.idle` unchanged.
+
+## Execution
+
+Pass an enum case directly to `execution`. The macro adds the selected protocol conformance and offers a Fix-it for a missing method. Public types need public methods.
+
+| execution | Instance method | Scheduling |
+| --- | --- | --- |
+| `.mainActor` (default) | `func launch() throws` | Inline on MainActor, macro adds @MainActor |
+| `.mainActorAsync` | `func launch() async throws` | Asynchronous on MainActor, macro adds @MainActor |
+| `.background` | `nonisolated func launch() async throws` | Task.detached, requires a Sendable task type |
+
+Await the actual work directly. An unawaited inner task can outlive the measurement and release dependents too early. Read the selected mode through `LaunchTaskInfo.execution`.
 
 ## Launcher
 
-Create and retain a launcher in the host application:
+Keep the launcher on the main actor. Event metadata uses `LaunchTaskID` and `LaunchTaskPriority`. Use `.rawValue` for String and Int values.
 
 ```swift
 let launcher = Launcher { event in
     switch event {
     case .taskFinished(let result):
-        print("\(result.task.identifier): \(result.duration)")
+        print(result.task.identifier, result.queueDuration, result.duration)
+    case .taskSkipped(let task, let reason):
+        print(task.identifier, reason)
     default:
         break
     }
 }
-
-launcher.start()
+launcher.start()                    // .bootstrap, .launch, .idle
+launcher.updateSource(.shortcut("compose"))
+// When the host first becomes active
+launcher.trigger(.active)
+// After the host confirms the first frame, dispatch on the next idle turn
+launcher.trigger(.firstFrameIdle)
 ```
 
-`start()` discovers all macro-registered tasks, then triggers `.head`, `.main`, and `.idle`. Host lifecycle callbacks can trigger later phases:
-
-```swift
-launcher.trigger(.sub)
-launcher.trigger(.firstScreenIdle)
-```
-
-Each phase triggers once until `reset()` is called. Idle phases execute one task per main-run-loop idle turn.
-
-## Launch source
-
-The initial process-launch callback may run before a scene provides URL, notification, shortcut, or user-activity information. Start tasks immediately, then enrich the current launch without retriggering phases:
-
-```swift
-launcher.start()
-launcher.updateSource(.url(url))
-```
-
-LaunchTaskKit intentionally does not accept UIKit launch-option dictionaries. The host translates platform callbacks into the Sendable `LaunchSource` model.
-
-## Execution model
-
-- `LaunchPhase` describes when work starts.
-- `LaunchTask` executes synchronously on the main actor.
-- `AsyncLaunchTask` executes asynchronously and is tracked by `Launcher`.
-- Priority determines start order within a phase, not asynchronous completion order.
-- Launch task types are stateless and cannot be instantiated.
-
-
-## License
-
-LaunchTaskKit is available under the MIT license.
+- Each phase opens once per run. Source updates do not restart tasks. Idle phases share one dispatch per main run-loop idle turn.
+- A task waits for its phase and every dependency to succeed. Trigger later phases explicitly or their dependents will keep waiting. Independent tasks continue.
+- IDs accept string literals and default to the reflected type name. The first duplicate wins. Missing dependencies and cycles emit `.taskSkipped` before dispatch. Failed and skipped tasks skip their descendants.
+- Ready tasks in a phase dispatch by descending priority, then registration order. Use `.high` (100), `.normal` (default 0), `.low` (-100) or an integer literal. Priority does not set Swift TaskPriority or guarantee completion order.
+- Offsets are seconds since start. `queueDuration` measures dispatch to execution. `duration` covers initialization through return or throw, including suspension. Dependency waits precede dispatch.
+- `reset()` stops pending dispatches, requests cancellation and discards late results. Check cancellation before side effects. The next start scans again.
 
 ## Tests and releases
 
-This is a standard SwiftPM package: `Package.swift`, `Sources/` and `Tests/`. SwiftPM is the only supported integration, and macros compile from source. Historical versions remain unchanged.
-
-Automation uses Python 3.11+ standard library, Xcode and xcbeautify; no Ruby or Python packages are required.
+Use Python 3.11+, Xcode, xcbeautify and an iOS simulator. GitHub Actions gates numeric release tags on both suites.
 
 ```sh
 python3 Scripts/test.py macros
 python3 Scripts/test.py ios
 ```
 
-GitHub Actions runs host macro tests and iOS package tests on pull requests, main updates and version tags. Runtime tests include real macro expansion and automatic registration/database assertions. `xcodebuild` uses pipefail and xcbeautify; logs and xcresults are uploaded even on failure. New numeric version tags create a GitHub Release only after all CI jobs pass. Local release orchestration, CocoaPods and precompiled macro distribution have been removed.
+## License
+
+[MIT](LICENSE)

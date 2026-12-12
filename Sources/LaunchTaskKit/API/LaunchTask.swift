@@ -1,52 +1,21 @@
-import Foundation
+/// Share stable identifiers in a contracts module when tasks live in different frameworks.
+public struct LaunchTaskID: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
+    public let rawValue: String
+    public var description: String { rawValue }
 
-/// A stateless launch task that executes synchronously on the main actor.
-open class LaunchTask {
-    /// Launch tasks are type-level entry points and cannot be instantiated.
-    @available(*, unavailable, message: "LaunchTask cannot be instantiated")
-    public init() {}
-
-    /// A stable identifier for registration and observability.
-    open class var identifier: String {
-        String(reflecting: self)
-    }
-
-    /// The lifecycle phase that triggers the task.
-    open class var phase: LaunchPhase {
-        .main
-    }
-
-    /// The ordering priority within the phase. Higher values start first.
-    open class var priority: Int {
-        0
-    }
-
-    /// Performs the launch work on the main actor.
-    @MainActor
-    open class func launch() throws {}
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(stringLiteral value: String) { self.init(rawValue: value) }
 }
 
-/// A stateless launch task whose completion is tracked asynchronously.
-open class AsyncLaunchTask {
-    /// Async launch tasks are type-level entry points and cannot be instantiated.
-    @available(*, unavailable, message: "AsyncLaunchTask cannot be instantiated")
-    public init() {}
+/// Dispatch order among ready tasks in the same phase, independent of Swift TaskPriority.
+public struct LaunchTaskPriority: RawRepresentable, Comparable, Hashable, Sendable, ExpressibleByIntegerLiteral {
+    public static let high: Self = 100
+    public static let normal: Self = 0
+    public static let low: Self = -100
 
-    /// A stable identifier for registration and observability.
-    open class var identifier: String {
-        String(reflecting: self)
-    }
+    public let rawValue: Int
 
-    /// The lifecycle phase that triggers the task.
-    open class var phase: LaunchPhase {
-        .main
-    }
-
-    /// The ordering priority within the phase. Higher values start first.
-    open class var priority: Int {
-        0
-    }
-
-    /// Performs the launch work asynchronously.
-    open class func launch() async throws {}
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public init(integerLiteral value: Int) { self.init(rawValue: value) }
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
