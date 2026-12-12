@@ -35,7 +35,8 @@ let package = Package(
         ),
         .testTarget(
             name: "LaunchTaskKitTests",
-            dependencies: ["LaunchTaskKit"]
+            dependencies: ["LaunchTaskKit"],
+            swiftSettings: [.enableExperimentalFeature("SymbolLinkageMarkers")]
         ),
         .testTarget(
             name: "LaunchTaskKitMacrosTests",

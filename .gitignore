@@ -4,7 +4,4 @@ DerivedData/
 *.xcodeproj/
 *.xcworkspace/
 .DS_Store
-Prebuilt/
-.distribution/
-
 __pycache__/
